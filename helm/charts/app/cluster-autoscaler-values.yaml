@@ -1,0 +1,47 @@
+# ─── CLUSTER AUTOSCALER HELM VALUES ──────────────────────────────────
+# Install: helm upgrade --install cluster-autoscaler autoscaler/cluster-autoscaler \
+#           -n kube-system -f helm/charts/app/cluster-autoscaler-values.yaml
+
+replicaCount: 2
+
+autoDiscovery:
+  clusterName: eks-demo
+  enabled: true
+
+awsRegion: us-east-1
+
+rbac:
+  serviceAccount:
+    create: true
+    name: cluster-autoscaler
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::ACCOUNT_ID:role/eks-demo-cluster-autoscaler"
+
+extraArgs:
+  balance-similar-node-groups: true
+  skip-nodes-with-system-pods: false
+  scale-down-enabled: true
+  scale-down-delay-after-add: 10m
+  scale-down-unneeded-time: 10m
+  scale-down-utilization-threshold: 0.5
+  max-node-provision-time: 15m
+  expander: least-waste
+
+resources:
+  requests:
+    cpu:    100m
+    memory: 300Mi
+  limits:
+    cpu:    100m
+    memory: 300Mi
+
+priorityClassName: system-cluster-critical
+
+tolerations:
+  - key:      CriticalAddonsOnly
+    operator: Exists
+  - effect:   NoSchedule
+    key:      node-role.kubernetes.io/master
+
+podDisruptionBudget:
+  maxUnavailable: 1

@@ -1,0 +1,165 @@
+---
+# ─── SERVICE ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: app
+  labels:
+    app: demo-app
+    tier: api
+  annotations:
+    prometheus.io/scrape: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app: demo-app
+    tier: api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP
+    - name: metrics
+      port: 9090
+      targetPort: 9090
+      protocol: TCP
+---
+# ─── HORIZONTAL POD AUTOSCALER ────────────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-hpa
+  namespace: app
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type:               Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type:               Utilization
+          averageUtilization: 80
+    # Custom metric from Prometheus (requests per second)
+    - type: Pods
+      pods:
+        metric:
+          name: http_requests_per_second
+        target:
+          type:         AverageValue
+          averageValue: "100"
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type:          Pods
+          value:         2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300   # 5 min cooldown prevents thrashing
+      policies:
+        - type:          Pods
+          value:         1
+          periodSeconds: 120
+---
+# ─── POD DISRUPTION BUDGET — zero-downtime guarantee ─────────────────
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api-pdb
+  namespace: app
+spec:
+  minAvailable: 2    # At least 2 pods must be running during voluntary disruptions
+  selector:
+    matchLabels:
+      app: demo-app
+      tier: api
+---
+# ─── PRIORITY CLASS ───────────────────────────────────────────────────
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority
+value: 1000
+globalDefault: false
+description: "High priority class for production workloads"
+---
+# ─── CONFIGMAP ────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: app
+data:
+  APP_ENV:        "production"
+  LOG_LEVEL:      "info"
+  PORT:           "8080"
+  METRICS_PORT:   "9090"
+  HEALTH_PATH:    "/healthz"
+  READY_PATH:     "/ready"
+---
+# ─── SECRET (use Sealed Secrets or AWS Secrets Manager in production) ─
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-secrets
+  namespace: app
+  annotations:
+    # In production: use external-secrets-operator to sync from AWS Secrets Manager
+    # external-secrets.io/backend: aws-secrets-manager
+type: Opaque
+stringData:
+  DB_HOST:     "rds-endpoint.us-east-1.rds.amazonaws.com"
+  DB_PORT:     "5432"
+  DB_NAME:     "appdb"
+  DB_USER:     "appuser"
+  DB_PASSWORD: "REPLACE_WITH_SECRET_MANAGER_REF"
+---
+# ─── INGRESS (NGINX) ──────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-ingress
+  namespace: app
+  annotations:
+    kubernetes.io/ingress.class:                 "nginx"
+    nginx.ingress.kubernetes.io/ssl-redirect:    "true"
+    nginx.ingress.kubernetes.io/use-regex:       "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    # Rate limiting
+    nginx.ingress.kubernetes.io/limit-rps:       "100"
+    nginx.ingress.kubernetes.io/limit-connections: "50"
+spec:
+  tls:
+    - hosts:
+        - api.example.com
+      secretName: api-tls-secret
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /api/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 80
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: api
+                port:
+                  number: 80
